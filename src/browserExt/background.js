@@ -155,7 +155,8 @@ Zotero.Connector_Browser = new function() {
 			frameChecked: false,
 			isPDF: false,
 			uninjectable: false,
-			instanceID: null
+			instanceID: null,
+			translatorFrameId: null
 		}
 	}
 
@@ -314,7 +315,9 @@ Zotero.Connector_Browser = new function() {
 		}
 		
 		var isPDF = contentType == 'application/pdf';
-		_tabInfo[tab.id] = Object.assign(_tabInfo[tab.id] || {}, {translators, instanceID, isPDF});
+		_tabInfo[tab.id] = Object.assign(_tabInfo[tab.id] || {}, {
+			translators, instanceID, isPDF, translatorFrameId: frameId
+		});
 		
 		Zotero.Connector_Browser._updateExtensionUI(tab);
 	}
@@ -1260,6 +1263,87 @@ Zotero.Connector_Browser = new function() {
 				Zotero.Connector_Browser.saveAsWebpage(tab, 0, { snapshot: withSnapshot });
 			}
 		}
+	}
+
+	const externalSaves = new Set();
+
+	this.saveFromExternalExtension = async function(request) {
+		if (!request || request.action !== 'save' || (request.tabId !== undefined
+				&& (!Number.isInteger(request.tabId) || request.tabId < 0))) {
+			throw new Error('Expected { action: "save", tabId?: non-negative integer }');
+		}
+		let tab;
+		if (request.tabId === undefined) {
+			[tab] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+			if (!tab) throw new Error('No active tab found');
+		}
+		else {
+			tab = await browser.tabs.get(request.tabId);
+		}
+		if (externalSaves.has(tab.id)) throw new Error('A save is already in progress for this tab');
+		externalSaves.add(tab.id);
+		this.setKeepServiceWorkerAlive(true);
+		try {
+			if (_isDisabledForURL(tab.url)) throw new Error('The connector cannot save this tab');
+			if (!await Zotero.HostPermissions.checkChromiumActionPermissions(tab)) {
+				throw new Error('Site access was not granted');
+			}
+			if (_isBetaBuildBeyondExpiration) throw new Error('The connector beta build has expired');
+			if (Zotero.Prefs.get('firstUse')) {
+				throw new Error('Complete the connector first-use prompt before saving');
+			}
+			let tabInfo = this.getTabInfo(tab.id);
+			if (tabInfo.uninjectable) {
+				await Zotero.Utilities.saveWithoutProgressWindow(tab, tabInfo.frameId, true);
+				return { status: 'success', tabId: tab.id, attachmentFailures: [] };
+			}
+			let translator = tabInfo.translators && tabInfo.translators[0];
+			let frameId = translator ? tabInfo.translatorFrameId : (tabInfo.isPDF ? tabInfo.frameId : 0);
+			if (!Number.isInteger(frameId)) throw new Error('The page is not ready to save; try again');
+			let options = translator
+				? { fallbackOnFailure: true }
+				: { snapshot: tabInfo.isPDF || (Zotero.Connector.isOnline
+					? Zotero.Connector.prefs.automaticSnapshots : Zotero.Prefs.get('automaticSnapshots')) };
+			// Unlike Zotero.Messaging.sendMessage, preserve delivery errors for the caller.
+			let response = await browser.tabs.sendMessage(tab.id, ['externalSave', {
+				instanceID: translator ? tabInfo.instanceID : null,
+				translatorID: translator ? translator.translatorID : null,
+				title: tab.title,
+				options
+			}], { frameId });
+			if (Array.isArray(response) && response[0] === 'error') {
+				throw new Error(JSON.parse(response[1]).message);
+			}
+			if (!response || !Array.isArray(response.attachmentFailures)) {
+				throw new Error('The page did not return a save result');
+			}
+			return {
+				status: response.attachmentFailures.length ? 'partial' : 'success',
+				tabId: tab.id,
+				attachmentFailures: response.attachmentFailures
+			};
+		}
+		finally {
+			externalSaves.delete(tab.id);
+			this.setKeepServiceWorkerAlive(false);
+		}
+	};
+
+	if (Zotero.isChromium) {
+		chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
+			if (!sender.id) return;
+			(async () => {
+				try {
+					await Zotero.initDeferred.promise;
+					sendResponse(await Zotero.Connector_Browser.saveFromExternalExtension(request));
+				}
+				catch (e) {
+					Zotero.logError(e);
+					sendResponse({ status: 'error', error: e?.message || String(e) });
+				}
+			})();
+			return true;
+		});
 	}
 
 	/**

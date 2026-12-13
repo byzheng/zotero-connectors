@@ -139,6 +139,12 @@ Zotero.Inject = {
 		Zotero.Messaging.addMessageListener("saveAsWebpage", function(data) {
 			return Zotero.PageSaving.onSaveAsWebpage(data);
 		});
+		Zotero.Messaging.addMessageListener("externalSave", function(data) {
+			if (data.translatorID && data.instanceID !== instanceID) {
+				throw new Error('The page translator changed; try again');
+			}
+			return Zotero.PageSaving.onExternalSave(data);
+		});
 		Zotero.Messaging.addMessageListener('updateSession', (data) => {
 			return Zotero.PageSaving.onUpdateSession(data);
 		})

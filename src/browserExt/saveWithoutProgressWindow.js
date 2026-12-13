@@ -92,7 +92,7 @@ function isCSPSandboxedWithoutScripts(csp) {
 	return false;
 }
 
-Zotero.Utilities.saveWithoutProgressWindow = async function (tab, frameId) {
+Zotero.Utilities.saveWithoutProgressWindow = async function (tab, frameId, rethrowError = false) {
 	let url = tab.url;
 	let tabInfo = Zotero.Connector_Browser.getTabInfo(tab.id);
 	const pdf = tabInfo.isPDF;
@@ -158,5 +158,6 @@ Zotero.Utilities.saveWithoutProgressWindow = async function (tab, frameId) {
 			tabId: tab.id,
 			title: Zotero.getString('browserAction_saveFailed', ZOTERO_CONFIG.CLIENT_NAME)
 		});
+		if (rethrowError) throw e;
 	}
 }

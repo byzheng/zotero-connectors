@@ -169,8 +169,20 @@ let PageSaving = {
 		return items;
 	},
 	
-	_onAttachmentProgress(attachment, progress) {
+	_onAttachmentProgress(attachment, progress, error) {
 		const sessionID = PageSaving.sessionDetails.id;
+		const externalSave = PageSaving._externalSave;
+		if (externalSave && PageSaving.sessionDetails.saveOptions?.externalSaveId === externalSave.id) {
+			if (progress === false) {
+				externalSave.attachmentFailures.set(attachment.id, {
+					title: attachment.title || 'Attachment',
+					error: error?.message || String(error || 'Attachment save failed')
+				});
+			}
+			else if (progress === 100) {
+				externalSave.attachmentFailures.delete(attachment.id);
+			}
+		}
 		Zotero.Messaging.sendMessage(
 			"progressWindow.itemProgress",
 			{
@@ -309,7 +321,10 @@ let PageSaving = {
 	 */
 	async saveAsWebpage({ title=document.title, snapshot: saveSnapshot=true } = {}) {
 		var result = await Zotero.Inject.checkActionToServer();
-		if (!result) return;
+		if (!result) {
+			if (this.sessionDetails.saveOptions?.externalSaveId) throw new Error('Save was cancelled');
+			return;
+		}
 
 		var isTextLike = document.contentType.startsWith('text')
 			|| document.contentType.includes('html');
@@ -433,6 +448,13 @@ let PageSaving = {
 			catch (e) {
 				Zotero.logError(e);
 				Zotero.Messaging.sendMessage("progressWindow.itemProgress", { ...snapshotItem, progress: false });
+				const externalSave = this._externalSave;
+				if (externalSave && this.sessionDetails.saveOptions?.externalSaveId === externalSave.id) {
+					externalSave.attachmentFailures.set(snapshotItem.id, {
+						title: snapshotItem.title,
+						error: e?.message || String(e)
+					});
+				}
 			}
 		}
 	},
@@ -536,7 +558,10 @@ let PageSaving = {
 	 */
 	async onTranslate(translatorID, options={}) {
 		let result = await Zotero.Inject.checkActionToServer();
-		if (!result) return;
+		if (!result) {
+			if (options.externalSaveId) throw new Error('Save was cancelled');
+			return;
+		}
 		let translatorIndex = this.translators.findIndex(t => t.translatorID === translatorID);
 		let translator = this.translators[translatorIndex];
 		Zotero.debug(`PageSaving.onTranslate: Translating with ${translator.label}, ${JSON.stringify(options)}`);
@@ -548,6 +573,7 @@ let PageSaving = {
 		
 		// In some cases, we just reopen the popup instead of saving again
 		if (this._shouldReopenProgressWindow(translatorID, options, translator.itemType)) {
+			if (options.externalSaveId) throw new Error('This page already has a save session');
 			Zotero.debug(`PageSaving.onTranslate: Reopening popup`);
 			return Zotero.Messaging.sendMessage("progressWindow.show", [this.sessionDetails.id]);
 		}
@@ -616,6 +642,7 @@ let PageSaving = {
 			else {
 				Zotero.Messaging.sendMessage("progressWindow.done", [false]);
 			}
+			if (options.externalSaveId) throw e;
 		}
 	},
 
@@ -624,7 +651,10 @@ let PageSaving = {
 	 */
 	async onSaveAsWebpage([ title=document.title, options={} ]) {
 		var result = await Zotero.Inject.checkActionToServer();
-		if (!result) return;
+		if (!result) {
+			if (options.externalSaveId) throw new Error('Save was cancelled');
+			return;
+		}
 
 		Zotero.debug(`PageSaving.onSaveAsWebpage: Saving webpage, ${JSON.stringify(options)}`);
 
@@ -637,12 +667,38 @@ let PageSaving = {
 		
 		// In some cases, we just reopen the popup instead of saving again
 		if (this._shouldReopenProgressWindow(translatorID, options)) {
+			if (options.externalSaveId) throw new Error('This page already has a save session');
 			Zotero.debug(`PageSaving.onSaveAsWebpage: Reopening popup`);
 			return Zotero.Messaging.sendMessage("progressWindow.show", [this.sessionDetails.id]);
 		}
 		
 		var sessionID = this._initSession(translatorID, options);
 		return await this.saveAsWebpage({sessionID, title, snapshot: options.snapshot, resave: options.resave});
+	},
+
+	async onExternalSave({ translatorID, title, options }) {
+		if (this._externalSave) throw new Error('A save is already in progress in this frame');
+		const externalSave = {
+			id: Zotero.Utilities.randomString(),
+			attachmentFailures: new Map()
+		};
+		this._externalSave = externalSave;
+		options.externalSaveId = externalSave.id;
+		try {
+			let result = translatorID
+				? await this.onTranslate(translatorID, options)
+				: await this.onSaveAsWebpage([title, options]);
+			if (this.sessionDetails.saveOptions?.externalSaveId !== externalSave.id) {
+				throw new Error('The save session changed before completion');
+			}
+			if (translatorID && Array.isArray(result) && !result.length) {
+				throw new Error('No items were saved');
+			}
+			return { attachmentFailures: [...externalSave.attachmentFailures.values()] };
+		}
+		finally {
+			this._externalSave = null;
+		}
 	},
 
 	/**

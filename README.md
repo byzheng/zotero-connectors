@@ -33,6 +33,43 @@ Omit `<version>` to use the latest published version. Normal builds copy the com
 1. Enable "Developer Mode".
 1. Click "Load unpacked extension…" and select the `build/browserExt` directory.
 
+#### Calling from another extension
+
+This fork accepts save requests from **any installed Chrome extension**. Any such extension can
+save an accessible tab, including a sensitive page, to the currently selected Zotero library.
+Use this only in a browser profile where all installed extensions are trusted.
+
+Find this connector's extension ID at `chrome://extensions`, then call:
+
+```js
+try {
+	const result = await chrome.runtime.sendMessage(CONNECTOR_EXTENSION_ID, {
+		action: 'save',
+		// tabId: 123 // Optional; defaults to the active tab in the last focused window
+	});
+
+	if (result.status === 'success') {
+		// The item and all requested attachment saves have completed.
+	}
+	else if (result.status === 'partial') {
+		console.error('Item saved, but attachments failed:', result.attachmentFailures);
+	}
+	else {
+		console.error('Save failed:', result.error);
+	}
+}
+catch (error) {
+	console.error('Could not communicate with the connector:', error);
+}
+```
+
+Successful and partial responses include `tabId` and `attachmentFailures` (an array of objects
+with `title` and `error`). Attachment saves follow the connector's existing settings. The save
+may require user interaction, such as selecting items or allowing access to a site. Complete the
+connector's first-use prompt before making external requests. A request returns an error if the
+button would reopen a previous save, or if the page or save session changes before completion.
+An error or lost connection does not guarantee that no item was saved.
+
 ### Firefox
 
 1. Go to about:debugging
